@@ -14,9 +14,8 @@ Python 3.12.
 git clone https://github.com/Zlarien/aura-fashion-ai.git
 cd aura-fashion-ai/backend
 python -m venv .venv
-.venv\Scripts\activate           # macOS, Linux: source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --port 8000
+.venv/Scripts/python -m pip install -r requirements.txt     # macOS, Linux: .venv/bin/python
+.venv/Scripts/python -m uvicorn main:app --port 8000
 ```
 
 ```text
