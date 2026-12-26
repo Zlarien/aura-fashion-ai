@@ -13,7 +13,7 @@ async def test():
         print(">>> Injecting transcript...")
         await ws.send(json.dumps({
             "type": "inject_transcript",
-            "text": "Aura, Victoria Chen from Selfridges wants 80 units of the Pearl Evening Gown at 2000 euros"
+            "text": "Aura, Victoria Chen from Galerie Verlaine wants 80 units of the Pearl Evening Gown at 2000 euros"
         }))
 
         # Collect responses

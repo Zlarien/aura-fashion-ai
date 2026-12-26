@@ -19,18 +19,15 @@ async def synthesize_speech(text: str) -> bytes:
     Uses REST for simplicity — WebSocket streaming not needed for short summaries.
     """
     headers = {
-        "X-API-Key": CARTESIA_API_KEY,
-        "Cartesia-Version": "2024-06-10",
+        "Authorization": f"Bearer {CARTESIA_API_KEY}",
+        "Cartesia-Version": "2026-08-14",
         "Content-Type": "application/json",
     }
 
     payload = {
-        "model_id": "sonic-2",
+        "model_id": "sonic-3.6",
         "transcript": text,
-        "voice": {
-            "mode": "id",
-            "id": CARTESIA_VOICE_ID,
-        },
+        "voice": {"id": CARTESIA_VOICE_ID},
         "output_format": {
             "container": "wav",
             "encoding": "pcm_s16le",

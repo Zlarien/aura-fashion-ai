@@ -55,7 +55,7 @@ Order Details:
 
 Your allocation has been secured from our atelier's limited production run. Each piece will be individually inspected before dispatch to ensure it meets the exacting standards that both Galerie Verlaine and Maison AURA are known for.
 
-Estimated delivery to your Knightsbridge location: 4–6 weeks from confirmation.
+Estimated delivery to Galerie Verlaine: 4–6 weeks from confirmation.
 
 We look forward to continuing this exceptional partnership.
 

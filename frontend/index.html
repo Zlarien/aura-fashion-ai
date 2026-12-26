@@ -1110,7 +1110,6 @@
                     });
                     // Hide badge, email, receipt, buttons
                     badgeContainer.classList.remove('visible');
-                    emailPreview.classList.remove('visible');
                     receiptPreview.classList.remove('visible');
                     confirmBtn.classList.remove('visible');
                     suspendBtn.classList.remove('visible');
@@ -1301,8 +1300,8 @@
                     stockBar.style.background = '#ff3333';
                 }
             }
-            const qty = strategy.suggested_quantity || ext.quantity;
-            const price = strategy.suggested_price || ext.price;
+            const qty = strategy.suggested_quantity ?? ext.quantity;
+            const price = strategy.suggested_price ?? ext.price;
             if(qty && price) {
                 document.getElementById('val-qty-price').textContent = `${qty} units @ €${Number(price).toLocaleString()}`;
                 document.getElementById('di-qty').classList.add('visible');
@@ -1335,7 +1334,8 @@
 
             if (action === 'SUSPEND') {
                 confirmBtn.classList.remove('visible');
-                suspendBtn.classList.add('visible');
+                // no order behind a blocked deal: nothing to suspend either
+                suspendBtn.classList.toggle('visible', !currentRec?.data?.blocked);
             } else {
                 confirmBtn.classList.add('visible');
                 suspendBtn.classList.add('visible');
@@ -1464,12 +1464,10 @@
             const lines = (typeof content === 'string' ? content : '').split('\n');
             let subject = '';
             let body = '';
-            let inBody = false;
             for (const line of lines) {
                 if (line.startsWith('Subject:')) {
                     subject = line.replace('Subject:', '').trim();
-                } else if (line.startsWith('Dear') || inBody) {
-                    inBody = true;
+                } else {
                     body += line + '\n';
                 }
             }
@@ -1482,6 +1480,7 @@
                 .map(p => `<p style="margin: 0 0 14px 0">${p.replace(/\n/g, '<br>')}</p>`)
                 .join('');
             emailPreview.classList.add('visible');
+            emailPreview.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
         function showReceipt(content) {
@@ -1649,7 +1648,7 @@
                         type: 'colleague_order',
                         item: '',
                         quantity: 20,
-                        buyer: 'Bergdorf Goodman VIP',
+                        buyer: 'VIP buyer (demo)',
                         colleague: 'Elise (Showroom C)'
                     }));
                 }

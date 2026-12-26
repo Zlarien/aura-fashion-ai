@@ -634,9 +634,10 @@ async def handle_pipeline(transcript: str, session: dict, send_json, send_invent
         session["extracted"] = extracted
         session["inventory_report"] = inventory_report
         session["strategy"] = strategy
+        session["order_id"] = None
 
-        # Create pending order if item was found
-        if inventory_report.get("item_found"):
+        # Create pending order only if there is something to sell
+        if inventory_report.get("item_found") and strategy["suggested_quantity"] > 0:
             # ALTERNATIVE: resolve the alternative item to get correct item_id
             action = strategy.get("action", "")
             if action == "ALTERNATIVE" and strategy.get("alternative_item"):
@@ -659,8 +660,8 @@ async def handle_pipeline(transcript: str, session: dict, send_json, send_invent
                 buyer_name=extracted.get("buyer", "Unknown"),
                 store_name=extracted.get("store", "Unknown"),
                 item_id=order_item_id,
-                quantity=strategy.get("suggested_quantity", extracted.get("quantity", 0)),
-                agreed_price=strategy.get("suggested_price", extracted.get("price", 0)),
+                quantity=strategy["suggested_quantity"],
+                agreed_price=strategy["suggested_price"],
             )
             session["order_id"] = order_id
 
@@ -748,6 +749,9 @@ async def handle_confirm(session: dict, send_json, send_inventory_update):
 
     if not extracted or not strategy:
         await send_json({"type": "error", "message": "No active deal to confirm."})
+        return
+    if not order_id:
+        await send_json({"type": "error", "message": strategy.get("blocked", "No order to confirm.")})
         return
 
     try:

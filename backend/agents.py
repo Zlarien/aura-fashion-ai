@@ -15,7 +15,7 @@ from database import find_item_by_name, check_stock, calculate_margin, get_catal
 
 # Lazy client init — allows app to start without API key (for demo mode)
 _client = None
-MODEL = "llama-3.3-70b-versatile"
+MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")  # llama-3.3-70b-versatile a été arrêté par Groq le 16/08/2026
 
 
 def _get_client():
@@ -38,7 +38,8 @@ def _call_llm(system_prompt: str, user_message: str, json_mode: bool = False) ->
             {"role": "user", "content": user_message},
         ],
         "temperature": 0.3,
-        "max_tokens": 1024,
+        "max_tokens": 4096,  # gpt-oss réfléchit avant de répondre : à 1024 le JSON était coupé
+        "reasoning_effort": "low",
     }
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
@@ -143,8 +144,12 @@ def agent_inventory_check(extracted: dict) -> dict:
             "summary": f"Item '{item_name}' not found in inventory.",
         }
 
+    # quantity / price can be null when the rep did not say them
+    quantity = quantity or 0
     stock_ok, current_stock = check_stock(item["id"], quantity)
-    actual_margin, min_margin, cost = calculate_margin(item["id"], price)
+    actual_margin, min_margin, cost = calculate_margin(item["id"], price or 0)
+    if not price:
+        actual_margin = None
 
     result = {
         "item_found": True,
@@ -215,7 +220,7 @@ Based on the inventory report and demand data, decide one of five actions:
 - ACCEPT: stock sufficient and margin healthy. Approve the deal as-is.
 - COUNTER: stock insufficient OR margin too low. Suggest adjusted quantity and/or price.
 - UPSELL: stock is very high (>2x requested) and margin healthy. Suggest the buyer takes more.
-- ALTERNATIVE: stock is INSUFFICIENT for the requested item. Suggest a SIMILAR item from the catalog that has enough stock. Include a small discount (5-15%) as a goodwill gesture. Pick the most similar item by style/category/price range.
+- ALTERNATIVE: stock covers less than half of the request. Suggest a SIMILAR item from the catalog that has enough stock. Include a small discount (5-15%) as a goodwill gesture. Pick the most similar item by style/category/price range.
 - SUSPEND: use when the situation is uncertain — for example:
   * Price is below target but not unacceptable
   * Stock is limited and you're unsure
@@ -227,10 +232,10 @@ DEMAND-BASED PRICING RULES:
 - If demand is LOW: be MORE generous, offer better prices, upsell more aggressively to move stock.
 
 WHEN TO USE ALTERNATIVE:
-- ONLY when stock_sufficient is false AND the requested quantity cannot be reasonably reduced
+- ONLY when the stock of the requested item covers LESS THAN HALF of the requested quantity
 - Pick the most similar item: same collection > same color > similar price range > similar style
 - Offer a 5-15% discount on the alternative item as compensation
-- If the buyer only needs slightly fewer units and stock can cover it, prefer COUNTER over ALTERNATIVE
+- If the stock covers at least half of the requested quantity, use COUNTER, never ALTERNATIVE: suggested_quantity = the whole available stock, and suggested_price = EXACTLY the requested price when margin_healthy is true (a limited stock never earns a discount)
 
 Return ONLY valid JSON with these keys:
 - action: "ACCEPT" or "COUNTER" or "UPSELL" or "ALTERNATIVE" or "SUSPEND"
@@ -262,34 +267,89 @@ INVENTORY REPORT:
         return {"action": "COUNTER", "reasoning": "Parse error, defaulting to counter.", "raw": raw}
 
 
+# ─── Fallback: a strategy never leaves here without a usable quantity and price ───
+
+def _positive(*values):
+    """First value that is a number > 0, as int when whole. None otherwise."""
+    for v in values:
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return int(n) if n.is_integer() else n
+    return None
+
+
+def normalize_strategy(extracted: dict, inventory_report: dict, strategy: dict, find=find_item_by_name) -> dict:
+    """Quantity: proposed, else requested, capped to the stock of the proposed item.
+    Price: proposed, else requested, else catalogue price. No stock -> SUSPEND, quantity 0."""
+    s = dict(strategy)
+    if s.get("action") not in ("ACCEPT", "COUNTER", "UPSELL", "ALTERNATIVE", "SUSPEND"):
+        s["action"] = "COUNTER"
+    item = None
+    if s["action"] == "ALTERNATIVE":
+        item = find(s.get("alternative_item") or "")
+        if not item:
+            s["action"] = "COUNTER"
+    alternative = item is not None
+    if not alternative:
+        item = find(inventory_report.get("item_name") or "") if inventory_report.get("item_found") else None
+
+    stock = item["stock_qty"] if item else 0
+    wanted = _positive(s.get("suggested_quantity"), extracted.get("quantity"))
+    quantity = min(wanted or 0, stock)
+    price = _positive(s.get("alternative_price") if alternative else None, s.get("suggested_price"),
+                      extracted.get("price"), item["wholesale_price_eur"] if item else None)
+    if s["action"] == "COUNTER" and inventory_report.get("margin_healthy") and extracted.get("price"):
+        price = max(price or 0, extracted["price"])  # healthy margin, limited stock: never below what the buyer offered
+    s["suggested_quantity"], s["suggested_price"] = quantity, price or 0
+    if alternative:
+        s["alternative_item"], s["alternative_price"] = item["item_name"], price
+
+    if quantity <= 0:
+        s["action"] = "SUSPEND"
+        if not item:
+            s["blocked"] = "Item not found in the catalogue"
+        elif not stock:
+            s["blocked"] = f"{item['item_name']} is out of stock"
+        else:
+            s["blocked"] = "Quantity not understood"
+        s["blocked"] += ": no order created."
+        s["voice_summary"] = s["blocked"]
+    return s
+
+
 # ─── Agent 4: Luxury Copywriter ───
 
 def agent_copywriter(extracted: dict, strategy: dict) -> str:
-    """Generate haute couture order confirmation email."""
-    system = """You are a luxury fashion copywriter for a prestigious Parisian maison.
-Write a brief, elegant order confirmation email in the tone of Chanel or Dior correspondence.
+    """Generate haute couture order confirmation email, from known facts only."""
+    system = """You are a copywriter for a Parisian fashion maison.
+Write a brief, elegant order confirmation email, in French.
 
 Rules:
-- Use formal, prestigious vocabulary
-- Address the buyer by name with proper honorifics
-- Include order details (item, quantity, price, total)
-- Mention the collection name
-- Keep it under 200 words
-- Sign off as "Maison AURA" with "Paris Fashion Week" reference
-- This must feel like receiving a letter from a fashion house, NOT a Shopify receipt
-- Include a subject line starting with "Subject: "
+- Use ONLY the facts listed in the message. Never invent a reference number, a collection,
+  a date, a delivery delay, an event, a material or anything else.
+- Address the buyer by name. Give item, collection, quantity, unit price and total.
+- Plain text only: no markdown, no asterisks, no bullet symbols other than "-".
+- Under 120 words. Sign off as "Maison AURA".
+- First line: "Subject: ..."
 
-Return ONLY the email text, no JSON wrapping."""
+Return ONLY the email text."""
 
+    name = strategy.get("alternative_item") if strategy.get("action") == "ALTERNATIVE" else extracted.get("item")
+    item = find_item_by_name(name or "") or {}
+    quantity, price = strategy["suggested_quantity"], strategy["suggested_price"]
     context = f"""CONFIRMED ORDER:
-Buyer: {extracted.get('buyer', 'Valued Client')}
-Store: {extracted.get('store', '')}
-Item: {strategy.get('suggested_quantity', extracted.get('quantity', 0))} × {extracted.get('item', 'item')}
-Price: €{strategy.get('suggested_price', extracted.get('price', 0))} per unit
-Collection: (use your fashion knowledge)
-Total: €{strategy.get('suggested_quantity', extracted.get('quantity', 0)) * strategy.get('suggested_price', extracted.get('price', 0)):,.0f}"""
+Buyer: {extracted.get('buyer') or 'Client'}
+Store: {extracted.get('store') or ''}
+Item: {item.get('item_name', name)}
+Collection: {item.get('collection', '')}
+Quantity: {quantity}
+Unit price: {price} EUR
+Total: {quantity * price:,.0f} EUR"""
 
-    return _call_llm(system, context, json_mode=False)
+    return _call_llm(system, context, json_mode=False).replace("**", "")
 
 
 # ─── Intent Classification (Voice Router) ───
@@ -530,13 +590,14 @@ async def run_pipeline(transcript: str, send_log):
         inventory_report)
 
     # Agent 3 — Strategy
-    strategy = agent_strategist(extracted, inventory_report)
+    strategy = normalize_strategy(extracted, inventory_report, agent_strategist(extracted, inventory_report))
     action = strategy.get("action", "COUNTER")
     emoji = {"ACCEPT": "✅", "COUNTER": "⚡", "UPSELL": "📈", "SUSPEND": "⏸️", "ALTERNATIVE": "🔄"}.get(action, "⚡")
     sq = strategy.get("suggested_quantity", extracted.get("quantity", "?"))
     sp = strategy.get("suggested_price", extracted.get("price", "?"))
     total = sq * sp if isinstance(sq, (int, float)) and isinstance(sp, (int, float)) else "?"
     await send_log(3, "STRATEGIST",
+        f"⏸️ {strategy['blocked']}" if strategy.get("blocked") else
         f"{emoji} {action} → {sq} units @ €{sp:,} | "
         f"Reason: {strategy.get('reasoning', '?')[:80]}... | Total: €{total:,}" if isinstance(total, (int, float)) else
         f"{emoji} {action} → {sq} units @ €{sp} | Reason: {strategy.get('reasoning', '?')[:80]}...",
